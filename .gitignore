@@ -1,0 +1,13 @@
+# Dependencias
+node_modules/
+
+# Sessao do Chrome (perfil, cookies, cache) - nunca versionar
+dados_sessao/
+
+# Planilhas de dados - cada maquina tem a sua
+dados/*.xlsx
+dados/~$*
+
+# Logs / temporarios
+*.log
+npm-debug.log*

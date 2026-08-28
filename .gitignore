@@ -11,3 +11,4 @@ dados/~$*
 # Logs / temporarios
 *.log
 npm-debug.log*
+dados/log_atualizacao.txt

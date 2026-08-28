@@ -1,11 +1,21 @@
 # Automação SIS RI e PREF
 
 Consulta automática de processos no portal Atende.net (Prefeitura de São Bento do Sul).
-Lê os processos da planilha `dados/SIS RI e PREF.xlsx` (aba **Prefeitura**, a partir da linha 3),
-consulta cada um no site e grava de volta na planilha:
+Lê os processos da planilha `dados/SIS RI e PREF.xlsx` (a partir da linha 3) e,
+para cada aba configurada, consulta o portal correspondente:
 
-- Coluna **G**: data do último andamento
+| Aba             | Portal                                      |
+|-----------------|---------------------------------------------|
+| `Prefeitura`    | https://saobentodosul.atende.net/...        |
+| `Prefeitura RN` | https://rionegrinho.atende.net/...          |
+
+Para adicionar/alterar abas e portais, edite a lista `TAREFAS` em `src/index.js`.
+Em cada processo grava de volta na planilha:
+
 - Coluna **I**: observação do último andamento
+- Coluna **G**: data em que esse texto **mudou** pela última vez. Se numa nova
+  execução o texto vier igual ao que já está na coluna I, a data em G é mantida;
+  só quando o texto muda é que G recebe a data do dia da execução.
 
 ## Pré-requisitos
 

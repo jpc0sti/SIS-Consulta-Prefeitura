@@ -3,8 +3,20 @@ const ExcelJS = require('exceljs');
 const { criarNavegador } = require('./stealth_config');
 
 const CAMINHO_PLANILHA = path.join(__dirname, '../dados/SIS RI e PREF.xlsx');
-const ABA_PLANILHA = 'Prefeitura';
 const LINHA_INICIAL = 3;
+
+// Cada tarefa usa exatamente a mesma lógica (mesmo sistema Atende.net),
+// mudando apenas a aba da planilha e o portal da prefeitura consultado.
+const TAREFAS = [
+  {
+    aba: 'Prefeitura',
+    url: 'https://saobentodosul.atende.net/autoatendimento/servicos/consulta-de-processo-digital/detalhar/1'
+  },
+  {
+    aba: 'Prefeitura RN',
+    url: 'https://rionegrinho.atende.net/autoatendimento/servicos/consulta-de-processo-digital/detalhar/1'
+  }
+];
 
 // O formulário do Atende.net é carregado dentro de um iframe (URL contém
 // "/embed/data/"), então precisamos aguardar esse frame existir e conter
@@ -49,10 +61,10 @@ function valorCelula(ws, endereco) {
 
 // Lista todos os processos a partir de LINHA_INICIAL, parando na primeira
 // linha em que a coluna "Processo" (C) estiver vazia — essa é a "última linha".
-async function listarProcessos() {
+async function listarProcessos(aba) {
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.readFile(CAMINHO_PLANILHA);
-  const ws = wb.getWorksheet(ABA_PLANILHA);
+  const ws = wb.getWorksheet(aba);
 
   const processos = [];
   let linha = LINHA_INICIAL;
@@ -70,13 +82,35 @@ async function listarProcessos() {
   return processos;
 }
 
-async function salvarResultadoNaPlanilha(linha, data, situacao) {
+function dataDeHoje() {
+  const hoje = new Date();
+  const dd = String(hoje.getDate()).padStart(2, '0');
+  const mm = String(hoje.getMonth() + 1).padStart(2, '0');
+  const aaaa = hoje.getFullYear();
+  return `${dd}/${mm}/${aaaa}`;
+}
+
+// Grava a observação na coluna I. A coluna G guarda a DATA DA ÚLTIMA MUDANÇA:
+// só é atualizada (para a data de hoje) quando o texto novo é diferente do que
+// já estava na planilha. Se o texto for igual, nada é alterado — a data em G
+// continua sendo a da vez em que o andamento realmente mudou.
+// Retorna true se houve mudança (planilha salva), false caso contrário.
+async function salvarResultadoNaPlanilha(aba, linha, situacao) {
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.readFile(CAMINHO_PLANILHA);
-  const ws = wb.getWorksheet(ABA_PLANILHA);
-  ws.getCell(`G${linha}`).value = data;
-  ws.getCell(`I${linha}`).value = situacao;
+  const ws = wb.getWorksheet(aba);
+
+  const anterior = valorCelula(ws, `I${linha}`);
+  const novo = (situacao || '').trim();
+
+  if (novo === anterior) {
+    return false;
+  }
+
+  ws.getCell(`G${linha}`).value = dataDeHoje();
+  ws.getCell(`I${linha}`).value = novo;
   await wb.xlsx.writeFile(CAMINHO_PLANILHA);
+  return true;
 }
 
 // Limpa o campo por completo e digita o novo valor por cima, do jeito que um
@@ -127,19 +161,21 @@ async function extrairUltimoAndamento(abaFrame) {
   };
 }
 
-async function iniciarAutomacao() {
-  const processos = await listarProcessos();
+// Executa uma tarefa (uma aba da planilha + um portal) reaproveitando o
+// navegador já aberto.
+async function processarTarefa(page, tarefa) {
+  console.log(`\n======== Aba "${tarefa.aba}" (${tarefa.url}) ========`);
+
+  const processos = await listarProcessos(tarefa.aba);
   if (processos.length === 0) {
-    console.log(`Nenhum processo encontrado a partir da linha ${LINHA_INICIAL}.`);
+    console.log(`Nenhum processo encontrado na aba "${tarefa.aba}" a partir da linha ${LINHA_INICIAL}.`);
     return;
   }
   console.log(`${processos.length} processo(s) encontrado(s), da linha ${LINHA_INICIAL} até a linha ${processos[processos.length - 1].linha}.`);
 
-  const { browser, page } = await criarNavegador();
-
-  try {
+  {
     // 1. Acessa o portal da prefeitura
-    await page.goto('https://saobentodosul.atende.net/autoatendimento/servicos/consulta-de-processo-digital/detalhar/1', {
+    await page.goto(tarefa.url, {
       waitUntil: 'networkidle2'
     });
 
@@ -223,8 +259,12 @@ async function iniciarAutomacao() {
 
         if (andamento) {
           console.log(`Último andamento: ${andamento.data} - ${andamento.mensagem}`);
-          await salvarResultadoNaPlanilha(processo.linha, andamento.data, andamento.mensagem);
-          console.log(`Linha ${processo.linha} da planilha atualizada com sucesso!`);
+          const mudou = await salvarResultadoNaPlanilha(tarefa.aba, processo.linha, andamento.mensagem);
+          if (mudou) {
+            console.log(`Linha ${processo.linha}: andamento mudou — coluna I e data (coluna G = ${dataDeHoje()}) atualizadas.`);
+          } else {
+            console.log(`Linha ${processo.linha}: andamento igual ao anterior — nada alterado (coluna G mantida).`);
+          }
         } else {
           console.log(`Linha ${processo.linha}: não foi possível identificar o último andamento na Linha do Tempo.`);
         }
@@ -233,10 +273,26 @@ async function iniciarAutomacao() {
         console.error(`Erro ao processar a linha ${processo.linha}:`, err.message);
       }
     }
-  } finally {
-    // Fecha o navegador ao final (mesmo se algo falhar) para não deixar a
-    // sessão travada, o que impediria a próxima execução de abrir o Chrome.
-    await browser.close();
+  }
+}
+
+// Cada tarefa abre o Chrome do zero (em vez de reaproveitar o navegador ou
+// abrir uma aba nova via CDP): o portal de Rio Negrinho exige reCAPTCHA e o
+// formulário nunca chega a aparecer numa aba criada com browser.newPage() —
+// só funciona de forma confiável na aba inicial de uma janela do Chrome
+// recém-aberta.
+async function iniciarAutomacao() {
+  for (const tarefa of TAREFAS) {
+    const { browser, page } = await criarNavegador();
+    try {
+      await processarTarefa(page, tarefa);
+    } catch (err) {
+      console.error(`Erro na aba "${tarefa.aba}":`, err.message);
+    } finally {
+      // Fecha o navegador ao final de cada tarefa (mesmo se algo falhar) para
+      // não deixar a sessão travada, o que impediria a próxima execução.
+      await browser.close();
+    }
   }
 }
 
